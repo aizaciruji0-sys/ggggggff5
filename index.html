@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en" class=""><head><script>window.livecodes = window.livecodes || {};</script><title>Untitled Project</title><meta name="title" content="Untitled Project"><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0"><link rel="stylesheet" href="./style.css"><script src="https://cdn.jsdelivr.net/npm/es-module-shims@1.10.0/dist/es-module-shims.js" async=""></script><script type="importmap">{
+  "imports": {}
+}</script></head><body><!-- index.html | LIGHT WAR ABSOLUTE v3 | MARKERLESS -->
+
+
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000">
+<title>LIGHT WAR ABSOLUTE v3</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;color:#fff;font:14px Arial,sans-serif}
+#camera,#game{position:absolute;inset:0;width:100%;height:100%}
+#camera{object-fit:cover}
+#game{pointer-events:none}
+#hud{position:absolute;inset:0;pointer-events:none}
+#top{display:flex;justify-content:space-between;padding:env(safe-area-inset-top) 12px 8px;background:#0008}
+#bottom{position:absolute;bottom:env(safe-area-inset-bottom);left:0;right:0;display:flex;justify-content:center;gap:12px;padding:16px}
+button{pointer-events:auto;background:#111d;color:#fff;border:1px solid #fff;padding:14px 22px;font-weight:bold}
+#fire{background:#a00d;border-color:#f55;border-radius:50%;width:88px;height:88px}
+#start{position:absolute;inset:0;background:#000e;display:grid;place-content:center;text-align:center;gap:14px;padding:24px}
+#start button{font-size:18px}
+#message{position:absolute;top:48%;width:100%;text-align:center;text-shadow:0 2px 5px #000}
+#cross{position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%)}
+#cross:before,#cross:after{content:"";position:absolute;background:#0f0}
+#cross:before{width:22px;height:2px;top:10px}
+#cross:after{height:22px;width:2px;left:10px}
+</style>
+
+
+<video id="camera" autoplay="" muted="" playsinline=""></video>
+<canvas id="game"></canvas>
+
+<div id="hud">
+ <div id="top">
+  <span>LIGHT WAR v3</span>
+  <span>SKOR: <b id="score">0</b></span>
+  <span>HP: <b id="hp">100</b></span>
+ </div>
+ <div id="cross"></div>
+ <div id="message"></div>
+ <div id="bottom">
+  <button id="reload">RELOAD</button>
+  <button id="fire">TEMBAK</button>
+  <button id="pause">PAUSE</button>
+ </div>
+</div>
+
+<div id="start">
+ <h2>LIGHT WAR ABSOLUTE</h2>
+ <p>MARKERLESS CAMERA GAME</p>
+ <p>Kamera + sensor gerak + target virtual.</p>
+ <button id="play">MULAI GAME</button>
+ <small>Gunakan HTTPS dan izinkan kamera serta sensor gerak.</small>
+</div>
+
+<script>
+'use strict';
+
+const $=id=>document.getElementById(id);
+const video=$('camera');
+const canvas=$('game');
+const ctx=canvas.getContext('2d');
+const state={
+ running:false,score:0,hp:100,ammo:12,
+ yaw:0,pitch:0,lastYaw:0,lastPitch:0,
+ targets:[],lastSpawn:0,lastTime:0,
+ paused:false,stream:null
+};
+
+const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+const random=(min,max)=>Math.random()*(max-min)+min;
+
+function resize(){
+ canvas.width=innerWidth*devicePixelRatio;
+ canvas.height=innerHeight*devicePixelRatio;
+ ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+}
+addEventListener('resize',resize);
+resize();
+
+function message(value){
+ $('message').textContent=value;
+}
+
+function updateHUD(){
+ $('score').textContent=state.score;
+ $('hp').textContent=state.hp;
+}
+
+async function startCamera(){
+ if(!navigator.mediaDevices?.getUserMedia)throw Error('Kamera tidak didukung browser.');
+ state.stream=await navigator.mediaDevices.getUserMedia({
+  audio:false,
+  video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}
+ });
+ video.srcObject=state.stream;
+ await video.play();
+}
+
+async function enableMotion(){
+ if(typeof DeviceOrientationEvent==='undefined')return;
+ if(typeof DeviceOrientationEvent.requestPermission==='function'){
+  const permission=await DeviceOrientationEvent.requestPermission();
+  if(permission!=='granted')throw Error('Izin sensor gerak ditolak.');
+ }
+ addEventListener('deviceorientation',onOrientation);
+}
+
+function onOrientation(e){
+ if(e.alpha===null)return;
+ const yaw=e.alpha*Math.PI/180;
+ const pitch=(e.beta||0)*Math.PI/180;
+ if(!state.lastYaw){
+  state.lastYaw=yaw;
+  state.lastPitch=pitch;
+ }
+ let delta=yaw-state.lastYaw;
+ if(delta>Math.PI)delta-=Math.PI*2;
+ if(delta<-Math.PI)delta+=Math.PI*2;
+ state.yaw+=delta;
+ state.pitch=clamp(state.pitch+(pitch-state.lastPitch),-1.2,1.2);
+ state.lastYaw=yaw;
+ state.lastPitch=pitch;
+}
+
+function spawnTarget(){
+ const angle=random(-0.85,0.85);
+ const height=random(-0.55,0.55);
+ state.targets.push({
+  angle,height,distance:random(5,12),
+  size:random(25,48),hp:1,
+  born:performance.now()
+ });
+}
+
+function project(target){
+ const dx=target.angle-state.yaw;
+ const dy=target.height-state.pitch;
+ const focal=Math.min(innerWidth,innerHeight)*0.85;
+ const x=innerWidth/2+Math.tan(dx)*focal;
+ const y=innerHeight/2-Math.tan(dy)*focal;
+ const scale=clamp(8/target.distance,0.35,1.5);
+ return {x,y,size:target.size*scale,visible:Math.abs(dx)<1.1&&Math.abs(dy)<0.9};
+}
+
+function drawTarget(target){
+ const p=project(target);
+ if(!p.visible)return;
+ const s=p.size;
+ ctx.save();
+ ctx.translate(p.x,p.y);
+ ctx.strokeStyle='#ff3030';
+ ctx.lineWidth=3;
+ ctx.shadowColor='#f00';
+ ctx.shadowBlur=12;
+ ctx.beginPath();
+ ctx.arc(0,0,s*.48,0,Math.PI*2);
+ ctx.stroke();
+ ctx.beginPath();
+ ctx.moveTo(-s*.7,0);ctx.lineTo(s*.7,0);
+ ctx.moveTo(0,-s*.7);ctx.lineTo(0,s*.7);
+ ctx.stroke();
+ ctx.fillStyle='#fff';
+ ctx.font='bold 12px Arial';
+ ctx.textAlign='center';
+ ctx.fillText('ENEMY',0,-s*.65);
+ ctx.restore();
+}
+
+function render(now){
+ if(!state.running)return;
+ requestAnimationFrame(render);
+ const dt=Math.min((now-state.lastTime)/1000,0.05);
+ state.lastTime=now;
+
+ if(!state.paused){
+  if(now-state.lastSpawn>1800&&state.targets.length<5){
+   spawnTarget();
+   state.lastSpawn=now;
+  }
+  state.targets=state.targets.filter(t=>now-t.born<20000);
+ }
+ ctx.clearRect(0,0,innerWidth,innerHeight);
+ for(const target of state.targets)drawTarget(target);
+}
+
+function fire(){
+ if(!state.running||state.paused)return;
+ if(state.ammo<=0){message('PELURU HABIS — RELOAD');return}
+ state.ammo--;
+ const cx=innerWidth/2,cy=innerHeight/2;
+ let hit=-1,best=Infinity;
+ state.targets.forEach((target,i)=>{
+  const p=project(target);
+  if(!p.visible)return;
+  const distance=Math.hypot(p.x-cx,p.y-cy);
+  if(distance<p.size&&distance<best){best=distance;hit=i}
+ });
+ if(hit>=0){
+  state.targets.splice(hit,1);
+  state.score+=100;
+  message('+100 TARGET HIT');
+ }else message('MISS');
+ updateHUD();
+ if(state.targets.length===0)spawnTarget();
+}
+
+function reload(){
+ state.ammo=12;
+ message('RELOAD');
+}
+
+function pause(){
+ state.paused=!state.paused;
+ $('pause').textContent=state.paused?'LANJUT':'PAUSE';
+ message(state.paused?'GAME PAUSED':'');
+}
+
+async function play(){
+ $('play').disabled=true;
+ try{
+  await startCamera();
+  await enableMotion();
+  $('start').hidden=true;
+  state.running=true;
+  state.lastTime=performance.now();
+  spawnTarget();
+  spawnTarget();
+  requestAnimationFrame(render);
+ }catch(error){
+  message(error.message||'Gagal memulai kamera.');
+  $('play').disabled=false;
+ }
+}
+
+$('play').addEventListener('click',play);
+$('fire').addEventListener('click',fire);
+$('reload').addEventListener('click',reload);
+$('pause').addEventListener('click',pause);
+
+addEventListener('keydown',e=>{
+ if(e.code==='Space')fire();
+ if(e.code==='KeyR')reload();
+ if(e.code==='Escape')pause();
+});
+
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&state.running&&!state.paused)pause();
+});
+
+updateHUD();
+</script>
+
+<script src="./script.js"></script></body></html>
